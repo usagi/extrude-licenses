@@ -1,134 +1,215 @@
-# extrude-licenses
+[![github]](https://github.com/usagi/extrude-licenses)&ensp;[![crates-io]](https://crates.io/crates/extrude-licenses)&ensp;[![docs-rs]](https://docs.rs/extrude-licenses)&ensp;[![ci]](https://github.com/usagi/extrude-licenses/actions/workflows/ci.yml)
 
-This is **a extruder(≈ a formatter with a user template)** for licenses of a Rust and Node.js project.
+[github]: https://img.shields.io/badge/github-8da0cb?style=for-the-badge&labelColor=555555&logo=github
+[crates-io]: https://img.shields.io/badge/crates.io-fc8d62?style=for-the-badge&labelColor=555555&logo=rust
+[docs-rs]: https://img.shields.io/badge/docs.rs-66c2a5?style=for-the-badge&labelColor=555555&logo=docs.rs
+[ci]: https://img.shields.io/github/actions/workflow/status/usagi/extrude-licenses/ci.yml?style=for-the-badge&labelColor=555555&logo=githubactions&label=CI
 
-- Cargo.toml|package.json + template.xxx -> your-project-licenses.xxx
-- This is a command-line tool; `extrude-licenses`
-- Additional requirements:
-    - [`cargo-license`][] command if you want generate from `Cargo.toml` source.
-    - [`license-checker`][] command if you want generate from `package.json` source.
+**English** | [日本語 (README.ja.md)](https://github.com/usagi/extrude-licenses/blob/main/README.ja.md)
 
-[`cargo-license`]:https://github.com/onur/cargo-license
-[`license-checker`]:https://github.com/davglass/license-checker
+# `extrude-licenses`
 
-## Usage
+**One-command OSS license scanner, policy auditor, and attribution generator for Rust (`Cargo.toml`), Node.js (`package.json` / `node_modules`), and hybrid monorepos.**
 
-1. Install, `cargo install extrude-licenses`.
-2. Generate licenses JSON file, a source licenses JSON file, Generate license list JSON file with [`cargo-license`][] or [`license-checker`][] -> `licenses.json`.
-   - Eg. `cargo install cargo-license` -> `cargo-license -j > licenses.json`
-   - Eg. `npx license-checker --json --relativeLicensePath --summay -out licenses.json`
-3. Make a template file for extruding.
-   - Eg. [examples/template-1.csv](examples/template-1.csv)
-   - Eg. [examples/template-2.md](examples/template-2.md)
-   - Eg. [examples/template-3.html](examples/template-3.html)
-4. Run, `extrude-licenses -t template.xxx -i licenses.json` and the other options.
-   - `-t`, `--template-file`: A template file. (must)
-   - `-i`, `--input-file`: An input source JSON file. (must)
+Shipping a binary, desktop app (Tauri / Electron / egui / wgpu), web bundle, or game requires more than listing `"MIT"` in a table: permissive licenses (`MIT`, `BSD-*`, `Apache-2.0`, `ISC`) require bundling the **actual copyright and license notice texts**, often across **both** Rust and JavaScript/TypeScript dependencies, while ensuring no unexpected copyleft or unlicensed dependency slipped into the build.
 
-### Command-line arguments
+`extrude-licenses` handles the entire workflow in a single standalone binary (and embeddable Rust library) — **without** installing `cargo-license` or `license-checker`.
 
-+ Required, need a value parameter
-    + `-t`, `--template-file`: A template file.
-    + `-i`, `--input-file`: An input source JSON file.
-+ Optional, need a value parameter
-    + `-o`, `--output-file`: Output to the specific file. (The default output is STDOUT.)
-    + `-h`, `--header-lines`: A number of the header lines in the template file. (The default is 0.)
-    + `-f`, `--footer-lines`: A number of the footer lines in the template file. (The default is 0.)
-    + `--match-name`: A regex pattern fintering for a name. (The default will match to any patterns.)
-    + `--match-license`: A regex pattern fintering for a license. (The default will match to any patterns.)
-+ Optional, flag only
-    + `--escape-authors`: if set => `It's Me <its_me@example.com>` -> `It's Me &ltemail@example.com&gt`. (The default is not set.)
-    + `--match-name-invert`: If set => Invert a `--match-name` result. (The default is not set.)
-    + `--match-licsense-invert`: If set => Invert a `--match-license` result. (The default is not set.)
+---
 
-Note: `--match-name-invert` and `--match-license-invert` are workround of `(?!not-included-pattern)`. Because, regex is not supported it in Rust for now.
+## 10-Second Recipes
 
-### Example results
+```sh
+cargo install extrude-licenses
 
-Note: To use `cargo run -- -t ... -i ...` if you want to try to run in this project repos instead of installing.
+# 1. Generate a legally complete THIRD_PARTY_LICENSES.md (summary table + collapsible full texts):
+extrude-licenses -P notices-md -o THIRD_PARTY_LICENSES.md
 
-1. A simple CSV like template (A body only): `extrude-licenses -t examples/template-1.csv -i examples/result-of-license-checker`
+# 2. Merge a Rust backend + Frontend (npm / pnpm / yarn / bun) into one searchable HTML credits page:
+extrude-licenses -p . -p ./web -P html -o dist/licenses.html
 
-```csv
-anymatch,1.3.2,ISC,Elan Shanker
-arr-diff,2.0.0,MIT,Jon Schlinkert
-arr-diff,4.0.0,MIT,Jon Schlinkert
-arr-flatten,1.1.0,MIT,Jon Schlinkert
-arr-union,3.1.0,MIT,Jon Schlinkert
+# 3. Generate a static Rust module (`pub const THIRD_PARTY_LICENSES`) for an in-app About / Credits UI:
+extrude-licenses -P rust -o src/bundled_licenses.rs
+
+# 4. Enforce a license policy gate in CI (exit code != 0 on GPL or missing license metadata):
+extrude-licenses --check-only --deny-license "(?i)\bA?GPL\b" --fail-on-missing-license
 ```
 
-2. Name filtering: `extrude-licenses -t examples/template-1.csv -i examples/result-of-license-checker --match-name diff`
+Running `extrude-licenses` with **no arguments** scans the current project directory (`.` — excluding Cargo `[dev-dependencies]` and `[build-dependencies]` by default so test/build-only tools don't pollute release notices) and prints a Markdown summary table to `STDOUT`.
 
-```csv
-arr-diff,4.0.0,MIT,Jon Schlinkert
-arr-diff,2.0.0,MIT,Jon Schlinkert
+---
+
+## How It Compares
+
+| Capability | `extrude-licenses` (`v2.0`) | `cargo-license` | `cargo-about` | `license-checker` (npm) |
+| --- | :---: | :---: | :---: | :---: |
+| Direct Rust (`Cargo.toml`) scan | **Yes** (`cargo metadata`) | Yes | Yes | No |
+| Direct Node.js (`npm` / `pnpm` / `yarn` / `bun`) scan | **Yes** (`node_modules`) | No | No | npm flat `node_modules` |
+| Hybrid Rust + Web merge & deduplication in one run | **Yes** (`-p . -p ./web`) | No | No | No |
+| Auto-collects full `LICENSE*` / `COPYING*` / `NOTICE*` texts | **Yes** (local disk, offline) | No | Yes (Handlebars required) | Path only |
+| Zero-config built-in presets (`MD`, `TXT`, `HTML`, `JSON`, `CSV`, `Rust`) | **Yes (`7` presets)** | Text / JSON / TSV | No (requires config + `.hbs`) | CSV / JSON |
+| Custom templates with context-aware escaping (`\|html`, `\|md`, `\|json`, `\|csv`) | **Yes** | No | Handlebars | Custom format JSON |
+| CI policy gate (`--deny-license`, `--allow-license`, `--fail-on-missing-*`) | **Yes** | No | Yes (`about.toml`) | `--onlyAllow` / `--exclude` |
+| Accepts existing `cargo-license` / `fold-license` / `license-checker` / `pnpm` JSON & `STDIN` | **Yes** (UTF-8 & UTF-16 BOM) | — | No | — |
+
+---
+
+## Built-in Presets (`-P`, `--preset`)
+
+No template file is required for standard attribution workflows:
+
+| Preset | Typical Target | Output |
+| --- | --- | --- |
+| `md-table` | `README` / Wiki *(default)* | Linked Markdown summary table (`Package`, `Version`, `License`, `Authors`). |
+| `notices-md` | `THIRD_PARTY_LICENSES.md` | Summary table + per-package `<details>` blocks containing full `{license_text}`. |
+| `notices-txt` | `THIRD_PARTY_NOTICES.txt` | Plain-text notice index + `====`-delimited full license texts for `.zip` / installer bundles. |
+| `html` | `licenses.html` / WebView | Self-contained dark/light responsive HTML page with instant client-side filter & collapsible texts. |
+| `json` | Web / Desktop UI assets | Pretty-printed JSON array of normalized `LicenseRecord` objects (including `license_text`). |
+| `csv` | Spreadsheet / audit review | RFC 4180 CSV (`name,version,license,authors,repository`). |
+| `rust` | `src/bundled_licenses.rs` | Zero-dependency Rust source defining `BundledLicense` and `pub const THIRD_PARTY_LICENSES`. |
+
+### Output Preview: `--preset html`
+
+Generated directly from `extrude-licenses --include-root -P html -o licenses.html` (zero external CSS/JS dependencies, automatic `prefers-color-scheme: light dark`):
+
+![extrude-licenses --preset html dark mode preview](https://raw.githubusercontent.com/usagi/extrude-licenses/main/docs/preset_html_dark.png)
+
+### Output Preview: `--preset rust` (In-App Credits Screen)
+
+```rust
+// @generated by `extrude-licenses --preset rust`
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BundledLicense {
+	pub name: &'static str,
+	pub version: &'static str,
+	pub license: &'static str,
+	pub authors: &'static str,
+	pub repository: &'static str,
+	pub license_text: &'static str,
+}
+
+pub const THIRD_PARTY_LICENSES: &[BundledLicense] = &[
+	BundledLicense {
+		name: "clap",
+		version: "4.6.10",
+		license: "MIT OR Apache-2.0",
+		authors: "",
+		repository: "https://github.com/clap-rs/clap",
+		license_text: "--- LICENSE-APACHE ---\n...\n\n--- LICENSE-MIT ---\n...",
+	},
+	// ...
+];
 ```
 
-1. License filtering: `extrude-licenses -t examples/template-1.csv -i examples/result-of-cargo-license.json --match-license BSL`
+---
 
-```csv
-ryu,1.0.5,Apache-2.0 OR BSL-1.0,David Tolnay <dtolnay@gmail.com>
+## Practical Integration Recipes
+
+### 1. GitHub Actions: CI License Audit + Release Artifact Generation
+
+```yaml
+- name: Audit dependency licenses & generate THIRD_PARTY_LICENSES.md
+  run: |
+    cargo install extrude-licenses --locked
+    extrude-licenses \
+      -p . \
+      -P notices-md \
+      --deny-license "(?i)\bA?GPL\b" \
+      --fail-on-missing-license \
+      --fail-on-missing-text \
+      -o THIRD_PARTY_LICENSES.md
 ```
 
-4. A markdown table template (Header=2-line2 + Body): `extrude-licenses -t examples/template-2.md -h 2 -i examples/result-of-cargo-license.json --match-name serde`
+### 2. `build.rs` or Library API: Compile-Time License Bundling
 
-```md
-| Package      | Version | License           | Authors                                     |
-| ------------ | ------- | ----------------- | ------------------------------------------- |
-| serde        | 1.0.116 | Apache-2.0 OR MIT | Erick Tryzelaar <erick.tryzelaar@gmail.com> | David Tolnay <dtolnay@gmail.com> |
-| serde_derive | 1.0.116 | Apache-2.0 OR MIT | Erick Tryzelaar <erick.tryzelaar@gmail.com> | David Tolnay <dtolnay@gmail.com> |
-| serde_json   | 1.0.58  | Apache-2.0 OR MIT | Erick Tryzelaar <erick.tryzelaar@gmail.com> | David Tolnay <dtolnay@gmail.com> |
+Using `extrude_licenses` as a `[build-dependencies]` library inside `build.rs` avoids shelling out at build time:
+
+```rust
+// build.rs
+use std::{env, path::Path, path::PathBuf};
+use extrude_licenses::{
+	ExtrudeOptions, FilterOptions, Preset, ScanOptions, collect_cargo_project, filter_and_sort_records,
+};
+
+fn main() {
+	println!("cargo:rerun-if-changed=Cargo.lock");
+	let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
+	let raw = collect_cargo_project(&manifest_dir, ScanOptions::default()).unwrap();
+	let records = filter_and_sort_records(&raw, &FilterOptions { dedup: true, ..Default::default() }).unwrap();
+	let rust_code = Preset::Rust.render(&records, ExtrudeOptions::default()).unwrap();
+
+	let out_file = Path::new(&env::var("OUT_DIR").unwrap()).join("bundled_licenses.rs");
+	std::fs::write(out_file, rust_code).unwrap();
+}
 ```
 
-1. A html table template (Header=7lines + Body + Footer=2lines): `extrude-licenses -t examples/template-3.html -h 7 -f 2 -i examples/result-of-cargo-license.json --match-name serde`
+### 3. Piping Existing JSON Tools (`cargo-license`, `fold-license`, `license-checker`, `pnpm`)
 
-```html
-<table>
-  <tbody>
-    <tr>
-      <th>Package</th>
-      <th>License</th>
-      <th>Authors</th>
-    </tr>
-    <tr>
-      <a href="https://crates.io/crates/serde"><td>serde 1.0.116</td></a>
-      <td>Apache-2.0 OR MIT</td>
-      <td>Erick Tryzelaar <erick.tryzelaar@gmail.com>|David Tolnay <dtolnay@gmail.com></td>
-    </tr>
-    <tr>
-      <a href="https://crates.io/crates/serde_derive"><td>serde_derive 1.0.116</td></a>
-      <td>Apache-2.0 OR MIT</td>
-      <td>Erick Tryzelaar <erick.tryzelaar@gmail.com>|David Tolnay <dtolnay@gmail.com></td>
-    </tr>
-    <tr>
-      <a href="https://crates.io/crates/serde_json"><td>serde_json 1.0.58</td></a>
-      <td>Apache-2.0 OR MIT</td>
-      <td>Erick Tryzelaar <erick.tryzelaar@gmail.com>|David Tolnay <dtolnay@gmail.com></td>
-    </tr>
-  </tbody>
-</table>
+`extrude-licenses` also works as a pure formatter for JSON streams (`-i <FILE>` or `-i -` for `STDIN`), automatically handling `null` fields and UTF-8 / Windows PowerShell UTF-16LE/BE BOM encodings:
+
+```sh
+cargo-license -j | extrude-licenses -i - -P notices-md -o THIRD_PARTY_LICENSES.md
+pnpm licenses list --json | extrude-licenses -i - -P csv -o licenses.csv
 ```
 
-### And more...
+---
 
-For more example, .tsx (React/typescript) template:
+## Custom Templates (`-t`, `--template-file`)
 
-```typescript
-import React, { Component } from "react";
-export default class LicensesNode extends Component { render = () => (<ul>
-<a href="https://crates.io/crates/{name}"><li>{name} {version} ({license}) -- {authors}</li></a>
-</ul>)};
+When built-in presets aren't enough (for example, generating a custom React `.tsx` component, LaTeX appendix, or company-styled HTML page), supply a template file with `-t`:
+
+### Block Directives
+
+- `{{#each}} ... {{/each}}` (or `{{#each licenses}} ... {{/each}}`): Repeats for every matched package. **Multiple `{{#each}}` blocks** can appear in one document (e.g. a summary index at the top and full texts below).
+- `{{#if <field>}} ... {{/if}}` / `{{#unless <field>}} ... {{/unless}}`: Renders inner content only when `<field>` is non-empty / empty.
+- Unrecognized `{...}` sequences (such as CSS `{ margin: 0; }` or JSX `style={{ color: "#fff" }}`) are preserved verbatim without escaping.
+- Single-line templates without `{{#each}}` (such as [`examples/template-1.csv`](examples/template-1.csv)) repeat the line per package automatically.
+
+### Placeholders & Pipe Escaping Filters
+
+- **Fields**: `{name}`, `{version}`, `{authors}`, `{repository}`, `{license}`, `{license_file}`, `{license_text}`, `{description}`, `{from}`, `{index}` (0-based), `{number}` (1-based), `{count}` (total matched packages, usable anywhere in the document).
+- **Filters** (chainable, e.g. `{license_text|json|html}`):
+  - `|html` — Escapes `&`, `<`, `>`, `"`, `'` for HTML text and attributes
+  - `|md` — Escapes `|`, `<`, `>`, and line breaks (`<br>`) so Markdown table cells never break
+  - `|json` — Escapes `\`, `"`, `\n`, `\r`, `\t`, and control characters for JSON / JS / TSX / Rust `"..."` literals
+  - `|csv` — RFC 4180 CSV quoting whenever `,`, `"`, or line breaks appear
+  - `|raw` — Raw unescaped value
+
+Example custom React `.tsx` template:
+
+```tsx
+export interface CreditsItem { name: string; version: string; license: string; url?: string; }
+
+export const OPEN_SOURCE_CREDITS: CreditsItem[] = [
+{{#each}}
+  { name: "{name|json}", version: "{version|json}", license: "{license|json}"{{#if repository}}, url: "{repository|json}"{{/if}} },
+{{/each}}
+];
 ```
 
-and you can use any text patterns for a template file. The supported template patterns are:
+---
 
-+ `{name}`
-+ `{version}`
-+ `{authors}`
-+ `{repository}`
-+ `{license}`
-+ `{license_file}`
-+ `{description}`
+## CLI Reference
+
+| Option | Description |
+| --- | --- |
+| `-p`, `--project <PATH>...` | Scan Cargo (`Cargo.toml`) and/or Node.js (`package.json` / `node_modules`) project(s). Defaults to `.` when no `-p` or `-i` is given. |
+| `-i`, `--input-file <PATH\|->...` | Load JSON report(s) (`cargo-license`, [`fold-license`](https://crates.io/crates/fold-license), `license-checker`, `pnpm`), or `-` for `STDIN`. |
+| `-P`, `--preset <PRESET>` | Use a built-in preset (`md-table`, `notices-md`, `notices-txt`, `html`, `json`, `csv`, `rust`). |
+| `-t`, `--template-file <PATH>` | Render using a custom template file. |
+| `-o`, `--output-file <PATH>` | Write output to `<PATH>` (creates parent directories automatically; writes to `STDOUT` if omitted). |
+| `--include-dev` / `--include-build` / `--include-root` | Include Cargo `[dev-dependencies]`, `[build-dependencies]`, or workspace root crate(s) during `-p` scans. |
+| `--match-name <REGEX>` / `--match-name-invert` | Filter (or exclude) packages by name regex. |
+| `--match-license <REGEX>` / `--match-license-invert` | Filter (or exclude) packages by license regex. |
+| `--dedup` | Deduplicate `(name, version)` records (enabled automatically when multiple `-p` / `-i` sources are merged). |
+| `--allow-license <REGEX>` / `--deny-license <REGEX>` | CI policy gate: require matching licenses and/or forbid matching licenses. |
+| `--fail-on-missing-license` / `--fail-on-missing-text` | CI policy gate: fail if any package lacks an SPDX license expression or full `LICENSE*` text. |
+| `--check-only` | Run collection, filtering, and policy checks without rendering output. |
+| `-H`, `--header-lines <N>` / `-f`, `--footer-lines <N>` | Optional header/footer line counts for legacy templates without `{{#each}}`. |
+| `-h`, `--help` / `-V`, `--version` | Show CLI help or version. |
+
+---
 
 ## License
 

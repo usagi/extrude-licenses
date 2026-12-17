@@ -1,19 +1,25 @@
 [package]
-authors = ["USAGI.NETWORK / Usagi Ito <the@usagi.network>"]
-categories = ["command-line-utilities"]
-description = "This is a extruder(≈ a formatter with a user template) for licenses of a Rust and Node.js project."
-documentation = "https://docs.rs/extrude-licenses"
-edition = "2018"
-keywords = ["license", "template", "formatter", "cargo-toml", "package-json"]
-license = "MIT"
 name = "extrude-licenses"
-readme = "README.md"
+version = "2.0.0"
+edition = "2024"
+rust-version = "1.100.1"
+authors = ["USAGI.NETWORK / Usagi Ito <the@usagi.network>"]
+description = "Direct Cargo/Node.js OSS license scanner, policy auditor, and template/preset formatter (MD, HTML, TXT, JSON, CSV, Rust)."
+documentation = "https://docs.rs/extrude-licenses"
 repository = "https://github.com/usagi/extrude-licenses"
-version = "1.0.0"
+readme = "README.md"
+license = "MIT"
+keywords = ["license", "template", "formatter", "cargo-toml", "package-json"]
+categories = ["command-line-utilities", "development-tools"]
+exclude = [".github/*", ".vscode/*", "docs/*"]
 
 [dependencies]
-clap = "2.33.3"
-regex = "1.3.9"
-serde = {version = "1.0.116", features = ["derive"]}
-serde_derive = "1.0.116"
-serde_json = "1.0.58"
+clap = { version = "4.6", features = ["derive"] }
+regex = "1.12"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+strip_bom = "2.0.0"
+write-to-file = "2.0.0"
+
+[lints.rust]
+unsafe_code = "forbid"

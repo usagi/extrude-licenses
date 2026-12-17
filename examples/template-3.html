@@ -1,14 +1,18 @@
 <table>
-  <tbody>
+  <thead>
     <tr>
       <th>Package</th>
       <th>License</th>
       <th>Authors</th>
     </tr>
+  </thead>
+  <tbody>
+{{#each}}
     <tr>
-      <a href="https://crates.io/crates/{name}"><td>{name} {version}</td></a>
-      <td>{license}</td>
-      <td>{authors}</td>
+      <td>{{#if repository}}<a href="{repository|html}">{name|html} {version|html}</a>{{/if}}{{#unless repository}}{name|html} {version|html}{{/unless}}</td>
+      <td>{license|html}</td>
+      <td>{authors|html}</td>
     </tr>
+{{/each}}
   </tbody>
 </table>

@@ -1,331 +1,202 @@
-use clap::{
- App,
- Arg,
- ArgMatches
-};
-use regex::Regex;
-use serde::{
- Deserialize,
- Serialize
-};
 use std::{
- cmp::Ordering,
- collections::HashMap
+	fs,
+	io::{self, Read},
+	path::{Path, PathBuf},
+	process::ExitCode,
 };
 
-const TEMPLATE_PATTERN_NAME: &str = "{name}";
-const TEMPLATE_PATTERN_VERSION: &str = "{version}";
-const TEMPLATE_PATTERN_AUTHORS: &str = "{authors}";
-const TEMPLATE_PATTERN_RESPOSITORY: &str = "{repository}";
-const TEMPLATE_PATTERN_LICENSE: &str = "{license}";
-const TEMPLATE_PATTERN_LICENSE_FILE: &str = "{license_file}";
-const TEMPLATE_PATTERN_DESCRIPTION: &str = "{description}";
-const REGEX_PATTERN_ANY: &str = ".*";
-const OPTION_TEMPLATE_FILE: &str = "template-file";
-const OPTION_INPUT_FILE: &str = "input-file";
-const OPTION_OUTPUT_FILE: &str = "output-file";
-const OPTION_HEADER_LINES: &str = "header-lines";
-const OPTION_FOOTER_LINES: &str = "footer-lines";
-const OPTION_MATCH_NAME: &str = "match-name";
-const OPTION_MATCH_LICENSE: &str = "match-license";
-const OPTION_MATCH_NAME_INVERT: &str = "match-name-invert";
-const OPTION_MATCH_LICENSE_INVERT: &str = "match-license-invert";
-const OPTION_ESCAPE_AUTHORS: &str = "escape-authors";
-const EOL: &str = "\n";
+use clap::Parser;
+use extrude_licenses::{
+	ExtrudeError, ExtrudeOptions, FilterOptions, LicenseRecord, PolicyOptions, Preset, ScanOptions, Template, audit_licenses,
+	collect_project, decode_text_bytes, filter_and_sort_records, parse_licenses_bytes_with_base_dir,
+};
+use write_to_file::WriteToFile;
 
-/// An entity of CargoTomlLicenses
-#[derive(Serialize, Deserialize, Eq, Ord)]
-struct CargoTomlLicense
-{
- name: String,
- version: String,
- authors: String,
- repository: Option<String>,
- license: Option<String>,
- license_file: Option<String>,
- description: Option<String>
+/// Direct scanner, policy auditor, and template-driven license extruder for Rust and Node.js projects.
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Debug, Parser)]
+#[command(name = "extrude-licenses", version, about)]
+struct CliArgs {
+	/// Scan one or more project directories or manifests (`Cargo.toml` / `package.json`) directly.
+	/// Defaults to the current directory (`.`) when neither `--project` nor `--input-file` is specified.
+	#[arg(short = 'p', long = "project")]
+	projects: Vec<PathBuf>,
+
+	/// Load one or more JSON license reports (`cargo-license -j`, `fold-license`, `license-checker --json`,
+	/// `pnpm licenses list --json`), or `-` for STDIN.
+	#[arg(short = 'i', long = "input-file")]
+	input_files: Vec<String>,
+
+	/// Built-in output preset (`md-table`, `notices-md`, `notices-txt`, `html`, `json`, `csv`, `rust`).
+	/// Defaults to `md-table` when `--template-file` is not specified.
+	#[arg(short = 'P', long = "preset", conflicts_with = "template_file")]
+	preset: Option<Preset>,
+
+	/// Custom template file supporting `{{#each}}...{{/each}}`, `{{#if field}}...{{/if}}`, and `{field|html|md|json|csv}` filters.
+	#[arg(short = 't', long = "template-file")]
+	template_file: Option<PathBuf>,
+
+	/// Output file path (creates parent directories automatically; writes to STDOUT if omitted).
+	#[arg(short = 'o', long = "output-file")]
+	output_file: Option<PathBuf>,
+
+	/// Leading header line count for legacy line-sliced templates that do not use `{{#each}}`.
+	#[arg(short = 'H', long = "header-lines", default_value_t = 0)]
+	header_lines: usize,
+
+	/// Trailing footer line count for legacy line-sliced templates that do not use `{{#each}}`.
+	#[arg(short = 'f', long = "footer-lines", default_value_t = 0)]
+	footer_lines: usize,
+
+	/// Include Cargo `[dev-dependencies]` when scanning with `--project`.
+	#[arg(long = "include-dev")]
+	include_dev: bool,
+
+	/// Include Cargo `[build-dependencies]` when scanning with `--project`.
+	#[arg(long = "include-build")]
+	include_build: bool,
+
+	/// Include workspace root package(s) themselves when scanning with `--project`.
+	#[arg(long = "include-root")]
+	include_root: bool,
+
+	/// Regex pattern for filtering package names.
+	#[arg(long = "match-name")]
+	match_name: Option<String>,
+
+	/// Invert `--match-name` matching result.
+	#[arg(long = "match-name-invert")]
+	match_name_invert: bool,
+
+	/// Regex pattern for filtering license expressions.
+	#[arg(long = "match-license")]
+	match_license: Option<String>,
+
+	/// Invert `--match-license` matching result.
+	#[arg(long = "match-license-invert")]
+	match_license_invert: bool,
+
+	/// Deduplicate packages sharing the same `(name, version)` pair.
+	#[arg(long = "dedup")]
+	dedup: bool,
+
+	/// Escape `<` and `>` in un-filtered `{authors}` into `&lt;` and `&gt;` (prefer `{authors|html}` in v2 templates).
+	#[arg(long = "escape-authors")]
+	escape_authors: bool,
+
+	/// Policy gate: fail if any non-empty package license does not match `<REGEX>`.
+	#[arg(long = "allow-license")]
+	allow_license: Option<String>,
+
+	/// Policy gate: fail if any package license matches `<REGEX>` (for example `"(?i)\\bA?GPL\\b"`).
+	#[arg(long = "deny-license")]
+	deny_license: Option<String>,
+
+	/// Policy gate: fail if any matched package has an empty license expression.
+	#[arg(long = "fail-on-missing-license")]
+	fail_on_missing_license: bool,
+
+	/// Policy gate: fail if any matched package has no resolved full `LICENSE*` text.
+	#[arg(long = "fail-on-missing-text")]
+	fail_on_missing_text: bool,
+
+	/// Run collection, filtering, and license policy checks without rendering output.
+	#[arg(long = "check-only")]
+	check_only: bool,
 }
 
-impl PartialEq for CargoTomlLicense
-{
- fn eq(&self, other: &CargoTomlLicense) -> bool
- {
-  self.name.eq(&other.name) && self.version.eq(&other.version)
- }
+fn collect_all_inputs(args: &CliArgs) -> Result<Vec<LicenseRecord>, ExtrudeError> {
+	let scan_opts = ScanOptions {
+		include_dev: args.include_dev,
+		include_build: args.include_build,
+		include_root: args.include_root,
+	};
+
+	let mut records = Vec::new();
+
+	if args.projects.is_empty() && args.input_files.is_empty() {
+		records.extend(collect_project(Path::new("."), scan_opts)?);
+		return Ok(records);
+	}
+
+	for project_path in &args.projects {
+		records.extend(collect_project(project_path, scan_opts)?);
+	}
+
+	for input in &args.input_files {
+		if input == "-" {
+			let mut buf = Vec::new();
+			io::stdin().read_to_end(&mut buf)?;
+			records.extend(parse_licenses_bytes_with_base_dir(&buf, env::current_dir().ok().as_deref())?);
+		} else {
+			let p = Path::new(input);
+			let bytes = fs::read(p)?;
+			records.extend(parse_licenses_bytes_with_base_dir(&bytes, p.parent())?);
+		}
+	}
+
+	Ok(records)
 }
 
-impl PartialOrd for CargoTomlLicense
-{
- fn partial_cmp(&self, other: &CargoTomlLicense) -> Option<Ordering>
- {
-  self.name.partial_cmp(&other.name).or(self.version.partial_cmp(&other.version))
- }
+use std::env;
+
+fn run(args: CliArgs) -> Result<(), ExtrudeError> {
+	let multi_source = args.projects.len() + args.input_files.len() > 1;
+	let raw_records = collect_all_inputs(&args)?;
+
+	let filter = FilterOptions {
+		match_name: args.match_name,
+		match_name_invert: args.match_name_invert,
+		match_license: args.match_license,
+		match_license_invert: args.match_license_invert,
+		dedup: args.dedup || multi_source,
+	};
+	let records = filter_and_sort_records(&raw_records, &filter)?;
+
+	let policy = PolicyOptions {
+		allow_license: args.allow_license,
+		deny_license: args.deny_license,
+		fail_on_missing_license: args.fail_on_missing_license,
+		fail_on_missing_text: args.fail_on_missing_text,
+	};
+	audit_licenses(&records, &policy)?;
+
+	if args.check_only {
+		return Ok(());
+	}
+
+	let extrude_opts = ExtrudeOptions {
+		escape_authors: args.escape_authors,
+	};
+
+	let rendered = if let Some(template_path) = &args.template_file {
+		let tpl_bytes = fs::read(template_path)?;
+		let tpl_text = decode_text_bytes(&tpl_bytes)?;
+		let tpl = Template::parse(&tpl_text, args.header_lines, args.footer_lines)?;
+		tpl.render(&records, extrude_opts)?
+	} else {
+		let preset = args.preset.unwrap_or_default();
+		preset.render(&records, extrude_opts)?
+	};
+
+	if let Some(out_path) = args.output_file {
+		let mut content = rendered;
+		if !content.is_empty() && !content.ends_with('\n') {
+			content.push('\n');
+		}
+		content.as_bytes().write_to_file(out_path)?;
+	} else {
+		println!("{rendered}");
+	}
+
+	Ok(())
 }
 
-/// An output of `cargo-licenses -j` command from Cargo.toml convertible license infos
-type CargoTomlLicenses = Vec<CargoTomlLicense>;
-
-/// An entity of PackageJsonLicenses
-#[derive(Serialize, Deserialize)]
-struct PackageJsonLicense
-{
- licenses: Option<PackageJsonLicenseVariant>,
- repository: Option<String>,
- publisher: Option<String>,
- email: Option<String>,
- license_file: Option<String>
-}
-
-#[derive(Serialize, Deserialize, Clone)]
-#[serde(untagged)]
-enum PackageJsonLicenseVariant
-{
- S(String),
- V(Vec<String>)
-}
-
-/// An output of `license-checker --json` command from package.json convertible license infos
-type PackageJsonLicenses = HashMap<String, PackageJsonLicense>;
-
-fn main()
-{
- // Parse the command-line
- let m = parse_command_line();
-
- // Load the template definition
- let (template_header, template_body, template_footer) = {
-  let path = m.value_of(OPTION_TEMPLATE_FILE).expect("-t(--template) argument is must required.");
-  let source = std::fs::read_to_string(path).expect(&format!("Could not read the template file: {}", path));
-  let lines = source.lines().collect::<Vec<_>>();
-
-  let header_lines = m
-   .value_of(OPTION_HEADER_LINES)
-   .and_then(|v| v.parse::<usize>().ok())
-   .unwrap_or(0usize);
-
-  let footer_lines = m
-   .value_of(OPTION_FOOTER_LINES)
-   .and_then(|v| v.parse::<usize>().ok())
-   .unwrap_or(0usize);
-
-  let header_range = 0..header_lines;
-  let body_range = header_range.end..lines.len() - footer_lines;
-  let footer_range = body_range.end..lines.len();
-
-  (
-   lines[header_range].join(EOL),
-   lines[body_range].join(EOL),
-   lines[footer_range].join(EOL)
-  )
- };
-
- // Load the licenses from a JSON file
- let licenses = {
-  let path = m.value_of(OPTION_INPUT_FILE).expect("-i(--input) argument is must required.");
-  let source = std::fs::read_to_string(path).expect(&format!("Could not read the input file: {}", path));
-  let licenses_maybe = serde_json::from_str::<CargoTomlLicenses>(&source);
-  match licenses_maybe
-  {
-   Ok(licenses) => licenses,
-   _ =>
-   {
-    // license-checker type, maybe
-    let licenses = serde_json::from_str::<PackageJsonLicenses>(&source).expect(&format!("Could not parse the input file: {}", path));
-    convert_source(licenses)
-   }
-  }
- };
-
- // Filtering by a name regex and a license regex
- let licenses = {
-  let match_name = m.value_of(OPTION_MATCH_NAME).unwrap_or(REGEX_PATTERN_ANY);
-  let match_name = Regex::new(match_name).expect(&format!("--match-name, a wrong regex pattern: {}", match_name));
-  let match_license = m.value_of(OPTION_MATCH_LICENSE).unwrap_or(REGEX_PATTERN_ANY);
-  let match_license = Regex::new(match_license).expect(&format!("--match-license, a wrong regex pattern: {}", match_license));
-  let match_name_invert = m.is_present(OPTION_MATCH_NAME_INVERT);
-  let match_license_invert = m.is_present(OPTION_MATCH_LICENSE_INVERT);
-  licenses.into_iter().filter(move |l| {
-   let result_name = match match_name_invert
-   {
-    true => !match_name.is_match(&l.name),
-    _ => match_name.is_match(&l.name)
-   };
-   match result_name
-   {
-    true =>
-    {
-     match match_license_invert
-     {
-      true => !match_license.is_match(&l.license.clone().unwrap_or_default()),
-      _ => match_license.is_match(&l.license.clone().unwrap_or_default())
-     }
-    },
-    _ => false
-   }
-  })
- };
-
- // Sorting
- let licenses = {
-  let mut licenses = licenses.collect::<Vec<_>>();
-  licenses.sort();
-  licenses
- };
-
- // Extruding (Output)
- let escape_authors = m.is_present(OPTION_ESCAPE_AUTHORS);
- let extruded = {
-  let bodies = licenses
-   .into_iter()
-   .map(|l| extrude(l, &template_body, escape_authors))
-   .collect::<Vec<_>>()
-   .join(EOL);
-  let header = match template_header.is_empty()
-  {
-   true => String::default(),
-   false => format!("{}{}", &template_header, EOL)
-  };
-  format!("{}{}{}{}", header, bodies, EOL, template_footer)
- };
-
- // Some => Output to FILE
- // None => Output to STDOUT
- let o = m.value_of(OPTION_OUTPUT_FILE);
- match o
- {
-  Some(path) => std::fs::write(path, &extruded).unwrap(),
-  None => println!("{}", &extruded)
- };
-}
-
-fn extrude(from: CargoTomlLicense, template: &String, escape_authors: bool) -> String
-{
- let authors = match escape_authors
- {
-  true => from.authors.replace("<", "&lt;").replace(">", "&gt;"),
-  false => from.authors
- };
-
- template
-  .replace(TEMPLATE_PATTERN_NAME, &from.name)
-  .replace(TEMPLATE_PATTERN_VERSION, &from.version)
-  .replace(TEMPLATE_PATTERN_AUTHORS, &authors)
-  .replace(TEMPLATE_PATTERN_RESPOSITORY, &from.repository.unwrap_or_default())
-  .replace(TEMPLATE_PATTERN_LICENSE, &from.license.unwrap_or_default())
-  .replace(TEMPLATE_PATTERN_LICENSE_FILE, &from.license_file.unwrap_or_default())
-  .replace(TEMPLATE_PATTERN_DESCRIPTION, &from.description.unwrap_or_default())
-}
-
-/// + `from` The licenses (from a package.json using `license-checker`; HasMap{ name@ver: { ... } })
-/// + `return` The licenses converted to `cargo-licenses` convertible format (from a Cargo.toml; Vec[ { ... } ])
-fn convert_source(from: PackageJsonLicenses) -> CargoTomlLicenses
-{
- from
-  .iter()
-  .map(|(k, v)| {
-   let name_at_start = k.starts_with("@");
-   let name_and_version = k.trim_start_matches("@").splitn(2, "@").collect::<Vec<&str>>();
-   let name = match name_at_start
-   {
-    true => format!("@{}", name_and_version[0]),
-    _ => name_and_version[0].to_string()
-   };
-   let version = name_and_version[1].to_string();
-   let authors = match (&v.publisher, &v.email)
-   {
-    (Some(publisher), Some(email)) => format!("{} <{}>", publisher, email),
-    (Some(publisher), None) => format!("{}", publisher),
-    (None, Some(email)) => format!("<{}>", email),
-    _ => String::default()
-   };
-   let license = match v.licenses.clone()
-   {
-    Some(PackageJsonLicenseVariant::S(s)) => Some(s),
-    Some(PackageJsonLicenseVariant::V(v)) => Some(v.join(",")),
-    _ => None
-   };
-   CargoTomlLicense {
-    name,
-    version,
-    authors,
-    repository: v.repository.clone(),
-    license,
-    license_file: v.license_file.clone(),
-    description: None
-   }
-  })
-  .collect::<Vec<_>>()
-}
-
-fn parse_command_line() -> ArgMatches<'static>
-{
- let a = App::new(env!("CARGO_PKG_NAME"))
-  .arg(
-   Arg::with_name(OPTION_TEMPLATE_FILE)
-    .short("t")
-    .long(OPTION_TEMPLATE_FILE)
-    .help("A template file")
-    .takes_value(true)
-    .required(true)
-  )
-  .arg(
-   Arg::with_name(OPTION_INPUT_FILE)
-    .short("i")
-    .long(OPTION_INPUT_FILE)
-    .help("An input source JSON file")
-    .takes_value(true)
-    .required(true)
-  )
-  .arg(
-   Arg::with_name(OPTION_OUTPUT_FILE)
-    .short("o")
-    .long(OPTION_OUTPUT_FILE)
-    .help("An output file path; Output to STDOUT if not specified")
-    .takes_value(true)
-  )
-  .arg(
-   Arg::with_name(OPTION_HEADER_LINES)
-    .short("h")
-    .long(OPTION_HEADER_LINES)
-    .help("A number of the header lines in the template file")
-    .default_value("0")
-    .takes_value(true)
-  )
-  .arg(
-   Arg::with_name(OPTION_FOOTER_LINES)
-    .short("f")
-    .long(OPTION_FOOTER_LINES)
-    .help("A number of the footer lines in the template file")
-    .default_value("0")
-    .takes_value(true)
-  )
-  .arg(
-   Arg::with_name(OPTION_MATCH_NAME)
-    .long(OPTION_MATCH_NAME)
-    .help("A regex pattern fintering for a name")
-    .takes_value(true)
-  )
-  .arg(
-   Arg::with_name(OPTION_MATCH_LICENSE)
-    .long(OPTION_MATCH_LICENSE)
-    .help("A regex pattern fintering for a license")
-    .takes_value(true)
-  )
-  .arg(
-   Arg::with_name(OPTION_ESCAPE_AUTHORS)
-    .long(OPTION_ESCAPE_AUTHORS)
-    .help("If set => `It's Me <its_me@example.com>` -> `It's Me &ltemail@example.com&gt`")
-  )
-  .arg(
-   Arg::with_name(OPTION_MATCH_NAME_INVERT)
-    .long(OPTION_MATCH_NAME_INVERT)
-    .help("If set => Invert a `--match-name` result")
-  )
-  .arg(
-   Arg::with_name(OPTION_MATCH_LICENSE_INVERT)
-    .long(OPTION_MATCH_LICENSE_INVERT)
-    .help("If set => Invert a `--match-license` result")
-  );
-
- a.get_matches()
+fn main() -> ExitCode {
+	let args = CliArgs::parse();
+	if let Err(err) = run(args) {
+		eprintln!("error: {err}");
+		return ExitCode::FAILURE;
+	}
+	ExitCode::SUCCESS
 }
