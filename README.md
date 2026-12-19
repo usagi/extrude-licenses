@@ -22,6 +22,9 @@ Shipping a binary, desktop app (Tauri / Electron / egui / wgpu), web bundle, or 
 ```sh
 cargo install extrude-licenses
 
+# Limit Cargo resolution to Windows x64. Prepare Cargo.lock and the dependency cache first.
+extrude-licenses --target x86_64-pc-windows-msvc --frozen -P notices-md -o windows-licenses.md
+
 # 1. Generate a legally complete THIRD_PARTY_LICENSES.md (summary table + collapsible full texts):
 extrude-licenses -P notices-md -o THIRD_PARTY_LICENSES.md
 
@@ -199,6 +202,7 @@ export const OPEN_SOURCE_CREDITS: CreditsItem[] = [
 | `-P`, `--preset <PRESET>` | Use a built-in preset (`md-table`, `notices-md`, `notices-txt`, `html`, `json`, `csv`, `rust`). |
 | `-t`, `--template-file <PATH>` | Render using a custom template file. |
 | `-o`, `--output-file <PATH>` | Write output to `<PATH>` (creates parent directories automatically; writes to `STDOUT` if omitted). |
+| `--target <TRIPLE>` / `--frozen` | Select Cargo target dependencies and/or require offline, locked Cargo metadata. Node scans are unchanged. |
 | `--include-dev` / `--include-build` / `--include-root` | Include Cargo `[dev-dependencies]`, `[build-dependencies]`, or workspace root crate(s) during `-p` scans. |
 | `--match-name <REGEX>` / `--match-name-invert` | Filter (or exclude) packages by name regex. |
 | `--match-license <REGEX>` / `--match-license-invert` | Filter (or exclude) packages by license regex. |

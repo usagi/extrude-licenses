@@ -7,8 +7,8 @@ use std::{
 
 use clap::Parser;
 use extrude_licenses::{
-	ExtrudeError, ExtrudeOptions, FilterOptions, LicenseRecord, PolicyOptions, Preset, ScanOptions, Template, audit_licenses,
-	collect_project, decode_text_bytes, filter_and_sort_records, parse_licenses_bytes_with_base_dir,
+	CargoScan, ExtrudeError, ExtrudeOptions, FilterOptions, LicenseRecord, PolicyOptions, Preset, ScanOptions, Template, audit_licenses,
+	collect_project_with_cargo, decode_text_bytes, filter_and_sort_records, parse_licenses_bytes_with_base_dir,
 };
 use write_to_file::WriteToFile;
 
@@ -21,6 +21,14 @@ struct CliArgs {
 	/// Defaults to the current directory (`.`) when neither `--project` nor `--input-file` is specified.
 	#[arg(short = 'p', long = "project")]
 	projects: Vec<PathBuf>,
+
+	/// Limit Cargo resolution to a target triple.
+	#[arg(long)]
+	target: Option<String>,
+
+	/// Require a current Cargo.lock and offline Cargo metadata.
+	#[arg(long)]
+	frozen: bool,
 
 	/// Load one or more JSON license reports (`cargo-license -j`, `fold-license`, `license-checker --json`,
 	/// `pnpm licenses list --json`), or `-` for STDIN.
@@ -106,6 +114,10 @@ struct CliArgs {
 }
 
 fn collect_all_inputs(args: &CliArgs) -> Result<Vec<LicenseRecord>, ExtrudeError> {
+	let cargo = CargoScan {
+		target: args.target.as_deref(),
+		frozen: args.frozen,
+	};
 	let scan_opts = ScanOptions {
 		include_dev: args.include_dev,
 		include_build: args.include_build,
@@ -115,12 +127,12 @@ fn collect_all_inputs(args: &CliArgs) -> Result<Vec<LicenseRecord>, ExtrudeError
 	let mut records = Vec::new();
 
 	if args.projects.is_empty() && args.input_files.is_empty() {
-		records.extend(collect_project(Path::new("."), scan_opts)?);
+		records.extend(collect_project_with_cargo(Path::new("."), scan_opts, cargo)?);
 		return Ok(records);
 	}
 
 	for project_path in &args.projects {
-		records.extend(collect_project(project_path, scan_opts)?);
+		records.extend(collect_project_with_cargo(project_path, scan_opts, cargo)?);
 	}
 
 	for input in &args.input_files {

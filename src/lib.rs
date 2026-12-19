@@ -61,8 +61,8 @@ pub use crate::{
 	model::{ExtrudeError, LicenseRecord, normalize_authors_str},
 	preset::Preset,
 	source::{
-		ScanOptions, collect_cargo_project, collect_node_project, collect_project, parse_licenses_bytes,
-		parse_licenses_bytes_with_base_dir, parse_licenses_json, split_npm_package_key,
+		CargoScan, ScanOptions, collect_cargo_project, collect_node_project, collect_project, collect_project_with_cargo,
+		parse_licenses_bytes, parse_licenses_bytes_with_base_dir, parse_licenses_json, split_npm_package_key,
 	},
 	template::{
 		ExtrudeOptions, Template, TemplateParts, escape_csv_field, escape_html, escape_json_str, escape_markdown_cell, extrude_record,

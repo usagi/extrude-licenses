@@ -42,6 +42,23 @@ pub struct ScanOptions {
 /// Returns [`ExtrudeError::ProjectScan`] if `path` does not exist, contains neither a Cargo nor a Node.js project,
 /// or if `cargo metadata` fails.
 pub fn collect_project(path: &Path, options: ScanOptions) -> Result<Vec<LicenseRecord>, ExtrudeError> {
+	collect_project_with_cargo(path, options, CargoScan::default())
+}
+
+/// Cargo metadata settings. Node scans are unaffected.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CargoScan<'a> {
+	/// Target triple for cargo metadata --filter-platform.
+	pub target: Option<&'a str>,
+	/// Require an up-to-date lockfile and forbid network access.
+	pub frozen: bool,
+}
+
+/// Scan a project with explicit Cargo resolution settings.
+///
+/// # Errors
+/// Returns a project scan error for missing inputs or failed Cargo resolution.
+pub fn collect_project_with_cargo(path: &Path, options: ScanOptions, cargo: CargoScan<'_>) -> Result<Vec<LicenseRecord>, ExtrudeError> {
 	if !path.exists() {
 		return Err(ExtrudeError::ProjectScan(format!("path does not exist: {}", path.display())));
 	}
@@ -49,7 +66,7 @@ pub fn collect_project(path: &Path, options: ScanOptions) -> Result<Vec<LicenseR
 	if path.is_file() {
 		let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or_default();
 		if fname.eq_ignore_ascii_case("Cargo.toml") {
-			return collect_cargo_project(path, options);
+			return scan_cargo(path, options, cargo);
 		}
 		if fname.eq_ignore_ascii_case("package.json") {
 			return collect_node_project(path, options);
@@ -72,7 +89,7 @@ pub fn collect_project(path: &Path, options: ScanOptions) -> Result<Vec<LicenseR
 
 	let mut records = Vec::new();
 	if has_cargo {
-		records.extend(collect_cargo_project(&path.join("Cargo.toml"), options)?);
+		records.extend(scan_cargo(&path.join("Cargo.toml"), options, cargo)?);
 	}
 	if has_node {
 		records.extend(collect_node_project(path, options)?);
@@ -87,6 +104,10 @@ pub fn collect_project(path: &Path, options: ScanOptions) -> Result<Vec<LicenseR
 ///
 /// Returns [`ExtrudeError::ProjectScan`] if `cargo metadata` fails or its JSON output cannot be parsed.
 pub fn collect_cargo_project(path: &Path, options: ScanOptions) -> Result<Vec<LicenseRecord>, ExtrudeError> {
+	scan_cargo(path, options, CargoScan::default())
+}
+
+fn scan_cargo(path: &Path, options: ScanOptions, cargo: CargoScan<'_>) -> Result<Vec<LicenseRecord>, ExtrudeError> {
 	let manifest_path = if path.is_dir() {
 		path.join("Cargo.toml")
 	} else {
@@ -107,12 +128,16 @@ pub fn collect_cargo_project(path: &Path, options: ScanOptions) -> Result<Vec<Li
 		.to_owned();
 
 	let cargo_bin = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-	let output = Command::new(cargo_bin)
-		.arg("metadata")
-		.arg("--format-version")
-		.arg("1")
-		.arg("--manifest-path")
-		.arg(&manifest_path)
+	let mut cmd = Command::new(cargo_bin);
+	cmd.args(["metadata", "--format-version", "1", "--manifest-path"])
+		.arg(&manifest_path);
+	if let Some(target) = cargo.target {
+		cmd.arg("--filter-platform").arg(target);
+	}
+	if cargo.frozen {
+		cmd.arg("--frozen");
+	}
+	let output = cmd
 		.output()
 		.map_err(|e| ExtrudeError::ProjectScan(format!("failed to invoke `cargo metadata`: {e}")))?;
 

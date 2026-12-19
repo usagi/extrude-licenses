@@ -22,6 +22,9 @@
 ```sh
 cargo install extrude-licenses
 
+# Windows x64 向けに対象を絞る。事前に Cargo.lock と依存キャッシュを準備する。
+extrude-licenses --target x86_64-pc-windows-msvc --frozen -P notices-md -o windows-licenses.md
+
 # 1. 配布物同梱にそのまま使える全文入り THIRD_PARTY_LICENSES.md（一覧表＋折りたたみ全文）を生成:
 extrude-licenses -P notices-md -o THIRD_PARTY_LICENSES.md
 
@@ -199,6 +202,7 @@ export const OPEN_SOURCE_CREDITS: CreditsItem[] = [
 | `-P`, `--preset <PRESET>` | 内蔵プリセットで出力（`md-table`, `notices-md`, `notices-txt`, `html`, `json`, `csv`, `rust`）。 |
 | `-t`, `--template-file <PATH>` | カスタムテンプレートファイルを使用して出力。 |
 | `-o`, `--output-file <PATH>` | 指定ファイルへ書き出し（親ディレクトリも自動作成。省略時は標準出力）。 |
+| `--target <TRIPLE>` / `--frozen` | Cargo の対象プラットフォームを指定する。フリーズ時は既存のロックファイルとローカルキャッシュを使い、更新や通信が必要なら失敗する。Node.js の走査には影響しない。 |
 | `--include-dev` / `--include-build` / `--include-root` | `-p` 走査時に Cargo の `[dev-dependencies]`、`[build-dependencies]`、ワークスペース自身のルートパッケージを含める。 |
 | `--match-name <REGEX>` / `--match-name-invert` | パッケージ名を正規表現でフィルタ（または除外）。 |
 | `--match-license <REGEX>` / `--match-license-invert` | ライセンス式を正規表現でフィルタ（または除外）。 |

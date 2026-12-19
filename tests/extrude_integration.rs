@@ -331,3 +331,52 @@ fn bundled_examples_legacy_parts_and_cli_execution() {
 	assert!(stdout.contains("### usagi 1.0.0 — `MIT`"));
 	assert!(stdout.contains("MIT License Text"));
 }
+
+#[test]
+fn frozen_target_limits_cargo_resolution() {
+	let dir = std::env::temp_dir().join(format!("extrude_target_{}", std::process::id()));
+	fs::create_dir(&dir).unwrap();
+	for pkg in ["app", "unixonly", "winonly"] {
+		let root = dir.join(pkg);
+		fs::create_dir_all(root.join("src")).unwrap();
+		fs::write(root.join("src/lib.rs"), "").unwrap();
+		let deps = if pkg == "app" {
+			r#"[target.'cfg(windows)'.dependencies]
+winonly = { path = "../winonly" }
+[target.'cfg(unix)'.dependencies]
+unixonly = { path = "../unixonly" }"#
+		} else {
+			""
+		};
+		fs::write(
+			root.join("Cargo.toml"),
+			format!("[package]\nname='{pkg}'\nversion='1.0.0'\nedition='2021'\n[workspace]\n{deps}\n"),
+		)
+		.unwrap();
+	}
+	let scan = |target: &str| {
+		Command::new(env!("CARGO_BIN_EXE_extrude-licenses"))
+			.current_dir(dir.join("app"))
+			.args(["--frozen", "--target", target, "-P", "json"])
+			.output()
+			.unwrap()
+	};
+	assert!(!scan("x86_64-pc-windows-msvc").status.success());
+	assert!(!dir.join("app/Cargo.lock").exists());
+	assert!(
+		Command::new(env!("CARGO"))
+			.current_dir(dir.join("app"))
+			.args(["generate-lockfile", "--offline"])
+			.status()
+			.unwrap()
+			.success()
+	);
+	for (target, expected) in [("x86_64-pc-windows-msvc", "winonly"), ("x86_64-unknown-linux-gnu", "unixonly")] {
+		let result = scan(target);
+		assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+		let data = parse_licenses_bytes(&result.stdout).unwrap();
+		assert_eq!(data.len(), 1);
+		assert_eq!(data[0].name, expected);
+	}
+	fs::remove_dir_all(dir).unwrap();
+}
