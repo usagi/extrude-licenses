@@ -193,6 +193,81 @@ export const OPEN_SOURCE_CREDITS: CreditsItem[] = [
 
 ---
 
+## 2.2.0 — オフライン補完と監査
+
+ロックファイルと配布元の原文をレビューし、下記の形式でローカルに保存する。パッケージ名と版、ライセンス式、Cargo.lock の checksum（Git 依存は source）または npm lock v2/v3 の integrity を照合する。既存の本文を上書きしない。別の版には適用しない。入力と同じプロジェクトのロックファイルを渡すこと。JSON 入力自体の出所は検証しない。
+
+```json
+{
+  "https://example.org/project/blob/COMMIT/": {
+    "files": {"LICENSE": {"file": "project-LICENSE.txt", "sha256": "LOWERCASE_SHA256"}},
+    "packages": {"project@1.0.0": {"license": "MIT", "integrity": "LOCKFILE_VALUE"}}
+  }
+}
+```
+
+```sh
+extrude-licenses -p . --frozen --supplements index.json --cargo-lock Cargo.lock --audit-json audit.json -P notices-md -o notices.md
+```
+
+npm の場合は `--npm-lock package-lock.json` を使う。両方のロックを指定できる。原文は同一ディレクトリ内の通常の UTF-8 ファイルに限定し、取得元 URL にはアクセスしない。監査 JSON はフィルター・補完後、ポリシー検査前に新規作成する。補完済みの出所と未取得の一覧を含む。直接走査で `--exclude-proc-macros` を使うと、Cargo の手続きマクロを経由する経路を除いて比較できる。機能の統合、生成コード、最終リンクの判定は別途必要。
+
+## SPDX 選択と審査記録
+
+`--review` は信頼済みの審査記録を読み、宣言式を改変せずに配布用の追記文書を作る。出力先は新規ファイルにする。通常の生成物にこの追記文書を同梱する。標準条文と固有の帰属表示は審査JSONと同じディレクトリに保存し、元バイト列のSHA-256を指定する。CLIが法的判断を代行することはない。
+
+```sh
+extrude-licenses -p . --frozen --cargo-lock Cargo.lock --review review.json --review-scope "Example Windows x86_64" --audit-json audit.json --review-notices appendix.md -P notices-md -o inventory.md
+```
+
+```json
+{
+  "scope": "Example Windows x86_64",
+  "standards": {
+    "Apache-2.0": {
+      "origin": "https://www.apache.org/licenses/LICENSE-2.0.txt",
+      "document": {
+        "file": "Apache-2.0.txt",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+      }
+    }
+  },
+  "packages": [
+    {
+      "package": "example@1.0.0",
+      "declared": "MIT OR Apache-2.0",
+      "integrity": "LOCKFILE_CHECKSUM",
+      "locked_source": "registry+https://github.com/rust-lang/crates.io-index",
+      "source": "https://example.org/project/tree/COMMIT",
+      "decision": "approved",
+      "reviewer": "REVIEWER",
+      "reason": "Document the review here",
+      "authors": "Example authors",
+      "selected": [
+        "Apache-2.0"
+      ],
+      "attribution": {
+        "status": "provided",
+        "files": [
+          {
+            "file": "NOTICE",
+            "sha256": "SHA256_OF_NOTICE"
+          }
+        ]
+      }
+    }
+  ]
+}
+```
+
+選択は宣言されたSPDX式を満たす最小の要件集合。AND は両方、OR は有効な選択肢、WITH は例外込みの一要件を指定する。スラッシュ表記を勝手に解釈しない。各要件につき standards に一つの文書を登録する。例外付きの場合は例外条文も含める。
+
+- locked_source は Cargo.lock の source または npm lock の resolved。integrity は補完時と同じ値。入力にすでに本文がある場合はそのUTF-8文字列の existing_text_sha256 も必要。入力とロックが同じ配布元に対応することは呼び出し側で保証する。
+- attribution.status は provided（files 必須）、not_found（調査根拠の evidence 必須）、unchecked（未確認）。承認には前二者のいずれかが必要。
+- decision は approved、pending、rejected。後二者は監査記録を出力して処理を止める。入力と一致しない審査はエラーになる。審査を適用する全パッケージがフィルター後の一覧に必要。
+- 配布対象外と審査した依存は `not_distributed` とし、審査者・理由・著作者に加え `selected: []` と `attribution: {"status":"unchecked"}` を指定する。最上位の `artifacts` にファイル名と SHA-256（16進）の対応を1件以上固定し、全ファイルを `--review-artifact PATH` の繰り返しで渡す。集合・ハッシュの不一致は拒否する。対象の網羅性と非収録の根拠は呼び出し側が検証する。この判断で付録に条文は追加されない。
+- 監査の missing は補完後も本文がない全件。review.unresolved はそのうち未承認のもの。`--fail-on-unreviewed` は後者を拒否し、`--fail-on-missing-text` は承認済みでも前者を拒否する。既存のライセンス式フィルターは上流の宣言に作用する。
+
 ## CLI オプション一覧
 
 | オプション | 説明 |

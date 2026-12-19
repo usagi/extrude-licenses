@@ -59,6 +59,20 @@ pub struct CargoScan<'a> {
 /// # Errors
 /// Returns a project scan error for missing inputs or failed Cargo resolution.
 pub fn collect_project_with_cargo(path: &Path, options: ScanOptions, cargo: CargoScan<'_>) -> Result<Vec<LicenseRecord>, ExtrudeError> {
+	collect_project_scoped(path, options, cargo, false)
+}
+
+/// Scan a project, optionally skipping paths through procedural macros.
+/// Macro-generated code can remain in a product even when its generator is excluded.
+///
+/// # Errors
+/// Returns an error on unavailable inputs or failed Cargo resolution.
+pub fn collect_project_scoped(
+	path: &Path,
+	options: ScanOptions,
+	cargo: CargoScan<'_>,
+	exclude_proc_macros: bool,
+) -> Result<Vec<LicenseRecord>, ExtrudeError> {
 	if !path.exists() {
 		return Err(ExtrudeError::ProjectScan(format!("path does not exist: {}", path.display())));
 	}
@@ -66,7 +80,7 @@ pub fn collect_project_with_cargo(path: &Path, options: ScanOptions, cargo: Carg
 	if path.is_file() {
 		let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or_default();
 		if fname.eq_ignore_ascii_case("Cargo.toml") {
-			return scan_cargo(path, options, cargo);
+			return scan_cargo(path, options, cargo, exclude_proc_macros);
 		}
 		if fname.eq_ignore_ascii_case("package.json") {
 			return collect_node_project(path, options);
@@ -89,7 +103,7 @@ pub fn collect_project_with_cargo(path: &Path, options: ScanOptions, cargo: Carg
 
 	let mut records = Vec::new();
 	if has_cargo {
-		records.extend(scan_cargo(&path.join("Cargo.toml"), options, cargo)?);
+		records.extend(scan_cargo(&path.join("Cargo.toml"), options, cargo, exclude_proc_macros)?);
 	}
 	if has_node {
 		records.extend(collect_node_project(path, options)?);
@@ -104,10 +118,15 @@ pub fn collect_project_with_cargo(path: &Path, options: ScanOptions, cargo: Carg
 ///
 /// Returns [`ExtrudeError::ProjectScan`] if `cargo metadata` fails or its JSON output cannot be parsed.
 pub fn collect_cargo_project(path: &Path, options: ScanOptions) -> Result<Vec<LicenseRecord>, ExtrudeError> {
-	scan_cargo(path, options, CargoScan::default())
+	scan_cargo(path, options, CargoScan::default(), false)
 }
 
-fn scan_cargo(path: &Path, options: ScanOptions, cargo: CargoScan<'_>) -> Result<Vec<LicenseRecord>, ExtrudeError> {
+fn scan_cargo(
+	path: &Path,
+	options: ScanOptions,
+	cargo: CargoScan<'_>,
+	exclude_proc_macros: bool,
+) -> Result<Vec<LicenseRecord>, ExtrudeError> {
 	let manifest_path = if path.is_dir() {
 		path.join("Cargo.toml")
 	} else {
@@ -150,34 +169,7 @@ fn scan_cargo(path: &Path, options: ScanOptions, cargo: CargoScan<'_>) -> Result
 		serde_json::from_slice(&output.stdout).map_err(|e| ExtrudeError::ProjectScan(format!("invalid `cargo metadata` JSON: {e}")))?;
 
 	let workspace_set: HashSet<&str> = meta.workspace_members.iter().map(String::as_str).collect();
-	let reachable_ids: Option<HashSet<&str>> = meta.resolve.as_ref().map(|resolve| {
-		let node_map: HashMap<&str, &CargoMetaNode> = resolve.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
-		let mut visited: HashSet<&str> = HashSet::new();
-		let mut queue: VecDeque<&str> = VecDeque::new();
-
-		if let Some(root_id) = resolve.root.as_deref() {
-			queue.push_back(root_id);
-		} else {
-			for member in &meta.workspace_members {
-				queue.push_back(member.as_str());
-			}
-		}
-
-		while let Some(id) = queue.pop_front() {
-			if !visited.insert(id) {
-				continue;
-			}
-			if let Some(node) = node_map.get(id) {
-				for dep in &node.deps {
-					if edge_allowed(dep, options) && !visited.contains(dep.pkg.as_str()) {
-						queue.push_back(dep.pkg.as_str());
-					}
-				}
-			}
-		}
-		visited
-	});
-
+	let reachable_ids = reachable(&meta, options, exclude_proc_macros);
 	let mut out = Vec::new();
 	for pkg in &meta.packages {
 		let is_workspace_member = workspace_set.contains(pkg.id.as_str());
@@ -219,6 +211,43 @@ fn scan_cargo(path: &Path, options: ScanOptions, cargo: CargoScan<'_>) -> Result
 	Ok(out)
 }
 
+fn reachable(meta: &CargoMetadata, options: ScanOptions, exclude_proc_macros: bool) -> Option<HashSet<&str>> {
+	let macros: HashSet<&str> = meta
+		.packages
+		.iter()
+		.filter(|p| exclude_proc_macros && p.targets.iter().any(|t| t.kind.iter().any(|k| k == "proc-macro")))
+		.map(|p| p.id.as_str())
+		.collect();
+
+	meta.resolve.as_ref().map(|resolve| {
+		let node_map: HashMap<&str, &CargoMetaNode> = resolve.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+		let mut visited: HashSet<&str> = HashSet::new();
+		let mut queue: VecDeque<&str> = VecDeque::new();
+
+		if let Some(root_id) = resolve.root.as_deref() {
+			queue.push_back(root_id);
+		} else {
+			for member in &meta.workspace_members {
+				queue.push_back(member.as_str());
+			}
+		}
+
+		while let Some(id) = queue.pop_front() {
+			if macros.contains(id) || !visited.insert(id) {
+				continue;
+			}
+			if let Some(node) = node_map.get(id) {
+				for dep in &node.deps {
+					if edge_allowed(dep, options) && !visited.contains(dep.pkg.as_str()) {
+						queue.push_back(dep.pkg.as_str());
+					}
+				}
+			}
+		}
+		visited
+	})
+}
+
 fn edge_allowed(dep: &CargoMetaNodeDep, options: ScanOptions) -> bool {
 	if dep.dep_kinds.is_empty() {
 		return true;
@@ -239,7 +268,13 @@ struct CargoMetadata {
 }
 
 #[derive(Deserialize)]
+struct CargoTarget {
+	kind: Vec<String>,
+}
+
+#[derive(Deserialize)]
 struct CargoMetaPackage {
+	targets: Vec<CargoTarget>,
 	id: String,
 	name: String,
 	version: String,

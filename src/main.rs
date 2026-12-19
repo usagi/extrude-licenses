@@ -8,8 +8,10 @@ use std::{
 use clap::Parser;
 use extrude_licenses::{
 	CargoScan, ExtrudeError, ExtrudeOptions, FilterOptions, LicenseRecord, PolicyOptions, Preset, ScanOptions, Template, audit_licenses,
-	collect_project_with_cargo, decode_text_bytes, filter_and_sort_records, parse_licenses_bytes_with_base_dir,
+	collect_project_scoped, decode_text_bytes, filter_and_sort_records, parse_licenses_bytes_with_base_dir,
 };
+use extrude_licenses::{review, supplements};
+use std::io::Write;
 use write_to_file::WriteToFile;
 
 /// Direct scanner, policy auditor, and template-driven license extruder for Rust and Node.js projects.
@@ -17,6 +19,36 @@ use write_to_file::WriteToFile;
 #[derive(Debug, Parser)]
 #[command(name = "extrude-licenses", version, about)]
 struct CliArgs {
+	/// Offline policy JSON with pinned human decisions. Requires --audit-json.
+	#[arg(long, requires_all=["audit_json","review_scope"])]
+	review: Option<PathBuf>,
+	/// Expected product and distribution scope from the release task.
+	#[arg(long, requires = "review")]
+	review_scope: Option<String>,
+	/// Exact distribution file for a scoped review (repeat for every pinned file).
+	#[arg(long, requires = "review")]
+	review_artifact: Vec<PathBuf>,
+	/// Create a Markdown appendix for approved selections and notices.
+	#[arg(long, requires = "review", conflicts_with = "check_only")]
+	review_notices: Option<PathBuf>,
+	/// Also reject remaining gaps without a reviewed decision.
+	#[arg(long, requires = "review")]
+	fail_on_unreviewed: bool,
+	/// Local JSON index of pinned license texts. Requires at least one lockfile.
+	#[arg(long)]
+	supplements: Option<PathBuf>,
+	/// Cargo.lock belonging to the input records.
+	#[arg(long)]
+	cargo_lock: Option<PathBuf>,
+	/// npm package-lock.json (v2/v3) belonging to the input records.
+	#[arg(long)]
+	npm_lock: Option<PathBuf>,
+	/// Create a new JSON audit file before policy checks.
+	#[arg(long)]
+	audit_json: Option<PathBuf>,
+	/// Omit dependency paths through procedural macros in direct Cargo scans.
+	#[arg(long)]
+	exclude_proc_macros: bool,
 	/// Scan one or more project directories or manifests (`Cargo.toml` / `package.json`) directly.
 	/// Defaults to the current directory (`.`) when neither `--project` nor `--input-file` is specified.
 	#[arg(short = 'p', long = "project")]
@@ -127,12 +159,12 @@ fn collect_all_inputs(args: &CliArgs) -> Result<Vec<LicenseRecord>, ExtrudeError
 	let mut records = Vec::new();
 
 	if args.projects.is_empty() && args.input_files.is_empty() {
-		records.extend(collect_project_with_cargo(Path::new("."), scan_opts, cargo)?);
+		records.extend(collect_project_scoped(Path::new("."), scan_opts, cargo, args.exclude_proc_macros)?);
 		return Ok(records);
 	}
 
 	for project_path in &args.projects {
-		records.extend(collect_project_with_cargo(project_path, scan_opts, cargo)?);
+		records.extend(collect_project_scoped(project_path, scan_opts, cargo, args.exclude_proc_macros)?);
 	}
 
 	for input in &args.input_files {
@@ -152,19 +184,75 @@ fn collect_all_inputs(args: &CliArgs) -> Result<Vec<LicenseRecord>, ExtrudeError
 
 use std::env;
 
+fn reviewed(args: &CliArgs, records: &mut [LicenseRecord]) -> Result<Option<review::Outcome>, ExtrudeError> {
+	if args.supplements.is_none() && args.review.is_none() && (args.cargo_lock.is_some() || args.npm_lock.is_some()) {
+		return Err(ExtrudeError::ProjectScan("lockfiles require --review or --supplements".into()));
+	}
+	let origins = if let Some(index) = &args.supplements {
+		if args.cargo_lock.is_none() && args.npm_lock.is_none() {
+			return Err(ExtrudeError::ProjectScan(
+				"--supplements requires --cargo-lock or --npm-lock".into(),
+			));
+		}
+		supplements::supplement(records, index, args.cargo_lock.as_deref(), args.npm_lock.as_deref())?
+	} else {
+		supplements::Origins::new()
+	};
+
+	let result = if let Some(file) = &args.review {
+		if !args.check_only && args.review_notices.is_none() {
+			return Err(ExtrudeError::ProjectScan("provide --review-notices or use --check-only".into()));
+		}
+		Some(review::evaluate(
+			records,
+			file,
+			args.review_scope.as_deref().unwrap_or_default(),
+			args.cargo_lock.as_deref(),
+			args.npm_lock.as_deref(),
+			&args.review_artifact,
+		)?)
+	} else {
+		None
+	};
+	if let Some(path) = &args.audit_json {
+		if args.output_file.as_ref() == Some(path)
+			|| args
+				.review_notices
+				.as_ref()
+				.is_some_and(|p| p == path || Some(p) == args.output_file.as_ref())
+		{
+			return Err(ExtrudeError::ProjectScan("audit, notices and output must be separate files".into()));
+		}
+		let mut audit = serde_json::to_value(supplements::report(records, &origins)).map_err(io::Error::other)?;
+		if let Some(outcome) = &result {
+			audit["review"] = serde_json::to_value(outcome).map_err(io::Error::other)?;
+		}
+		serde_json::to_writer_pretty(fs::File::create_new(path)?, &audit).map_err(io::Error::other)?;
+	}
+	if let Some(r) = &result
+		&& (!r.blocked.is_empty() || (args.fail_on_unreviewed && !r.unresolved.is_empty()))
+	{
+		return Err(ExtrudeError::ProjectScan(format!(
+			"review blocked: {:?}, unresolved: {:?}",
+			r.blocked, r.unresolved
+		)));
+	}
+	Ok(result)
+}
+
 fn run(args: CliArgs) -> Result<(), ExtrudeError> {
 	let multi_source = args.projects.len() + args.input_files.len() > 1;
 	let raw_records = collect_all_inputs(&args)?;
 
 	let filter = FilterOptions {
-		match_name: args.match_name,
+		match_name: args.match_name.clone(),
 		match_name_invert: args.match_name_invert,
-		match_license: args.match_license,
+		match_license: args.match_license.clone(),
 		match_license_invert: args.match_license_invert,
 		dedup: args.dedup || multi_source,
 	};
-	let records = filter_and_sort_records(&raw_records, &filter)?;
-
+	let mut records = filter_and_sort_records(&raw_records, &filter)?;
+	let result = reviewed(&args, &mut records)?;
 	let policy = PolicyOptions {
 		allow_license: args.allow_license,
 		deny_license: args.deny_license,
@@ -191,6 +279,9 @@ fn run(args: CliArgs) -> Result<(), ExtrudeError> {
 		preset.render(&records, extrude_opts)?
 	};
 
+	if let (Some(path), Some(outcome)) = (args.review_notices, result) {
+		fs::File::create_new(path)?.write_all(outcome.markdown.as_bytes())?;
+	}
 	if let Some(out_path) = args.output_file {
 		let mut content = rendered;
 		if !content.is_empty() && !content.ends_with('\n') {

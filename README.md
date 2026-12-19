@@ -193,6 +193,81 @@ export const OPEN_SOURCE_CREDITS: CreditsItem[] = [
 
 ---
 
+## 2.2.0 — Offline supplements and audits
+
+Review the source documents and store them locally beside a JSON index. Match the exact package name, version, license expression and Cargo.lock checksum (source for Git dependencies) or npm lock v2/v3 integrity. Existing text is preserved. Use the lockfiles for the scanned projects. The input report itself is not authenticated.
+
+```json
+{
+  "https://example.org/project/blob/COMMIT/": {
+    "files": {"LICENSE": {"file": "project-LICENSE.txt", "sha256": "LOWERCASE_SHA256"}},
+    "packages": {"project@1.0.0": {"license": "MIT", "integrity": "LOCKFILE_VALUE"}}
+  }
+}
+```
+
+```sh
+extrude-licenses -p . --frozen --supplements index.json --cargo-lock Cargo.lock --audit-json audit.json -P notices-md -o notices.md
+```
+
+For npm use `--npm-lock package-lock.json`. Both locks can be supplied. Only regular UTF-8 sibling files are read. Origin URLs are never fetched. The audit JSON is created after filtering and supplementation, before policy checks, and lists origins and missing texts. For comparison, `--exclude-proc-macros` skips dependency paths through procedural macros in direct Cargo scans. It cannot determine feature unification, generated code or final linkage.
+
+## SPDX selections and review records
+
+Use a trusted review file to create a distribution appendix alongside the ordinary inventory. Include both in the package. Use new output files. Place standard texts and package-specific notices beside the review JSON, pinned by SHA-256 of their original bytes. Human reviewers decide which terms apply.
+
+```sh
+extrude-licenses -p . --frozen --cargo-lock Cargo.lock --review review.json --review-scope "Example Windows x86_64" --audit-json audit.json --review-notices appendix.md -P notices-md -o inventory.md
+```
+
+```json
+{
+  "scope": "Example Windows x86_64",
+  "standards": {
+    "Apache-2.0": {
+      "origin": "https://www.apache.org/licenses/LICENSE-2.0.txt",
+      "document": {
+        "file": "Apache-2.0.txt",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+      }
+    }
+  },
+  "packages": [
+    {
+      "package": "example@1.0.0",
+      "declared": "MIT OR Apache-2.0",
+      "integrity": "LOCKFILE_CHECKSUM",
+      "locked_source": "registry+https://github.com/rust-lang/crates.io-index",
+      "source": "https://example.org/project/tree/COMMIT",
+      "decision": "approved",
+      "reviewer": "REVIEWER",
+      "reason": "Document the review here",
+      "authors": "Example authors",
+      "selected": [
+        "Apache-2.0"
+      ],
+      "attribution": {
+        "status": "provided",
+        "files": [
+          {
+            "file": "NOTICE",
+            "sha256": "SHA256_OF_NOTICE"
+          }
+        ]
+      }
+    }
+  ]
+}
+```
+
+Select a minimal set satisfying the SPDX expression. AND requires both sides, OR permits a choice, WITH is one whole requirement including its exception. Slash syntax is not guessed. Pin one standard document per requirement, including any exception text.
+
+- locked_source matches Cargo.lock source or npm resolved. Use the same integrity value as for supplements. An existing text requires existing_text_sha256 over its UTF-8 bytes. Supply matching trusted inventory and locks.
+- attribution.status is provided (files required), not_found (evidence required), or unchecked. Approval requires one of the first two.
+- decision is approved, pending or rejected. The latter two write the audit and stop. Stale reviews fail. Every reviewed version must appear in the filtered inventory.
+- For a build-only dependency reviewed as `not_distributed`, record the reviewer, reason and authors, use `selected: []` and `attribution: {"status":"unchecked"}`. Pin a nonempty top-level `artifacts` map of filenames to SHA-256 hex digests. Repeat `--review-artifact PATH` for every file. The set and digests must match. The caller checks archive coverage and evidence of absence. This decision adds no terms to the appendix.
+- missing preserves all text gaps after supplements. review.unresolved lists the unapproved subset. Use `--fail-on-unreviewed` for the latter, or `--fail-on-missing-text` for all gaps including approved selections. Filters still operate on upstream declarations.
+
 ## CLI Reference
 
 | Option | Description |
